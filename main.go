@@ -1,77 +1,75 @@
 package main
 
 import (
-	"errors"
 	"fmt"
+	"sync"
 )
 
-func createOrder(orderID string) error {
-	fmt.Printf("  [Order Service] Creating order %s... ✅\n", orderID)
-	return nil
+type Event struct {
+	Name string
+	Data map[string]interface{}
 }
 
-func cancelOrder(orderID string) error {
-	fmt.Printf("  [Order Service] Compensating: Cancelling order %s... ⏪\n", orderID)
-	return nil
+var eventBus = make(chan Event)
+
+func emailServiceSubscriber(wg *sync.WaitGroup) {
+	defer wg.Done()
+	for event := range eventBus {
+		if event.Name == "CourseCreated" {
+			courseName := event.Data["courseName"]
+			fmt.Printf("[Email Service] 📧 Sending welcome email for course: %s\n", courseName)
+		}
+	}
 }
 
-func deductInventory(orderID string, fail bool) error {
-	fmt.Printf("  [Inventory Service] Deducting inventory for order %s... ", orderID)
-	if fail {
-		fmt.Println("failed. ❌")
-		return errors.New("not enough inventory")
+func adminDashboardSubscriber(wg *sync.WaitGroup) {
+	defer wg.Done()
+	for event := range eventBus {
+		if event.Name == "CourseCreated" {
+			courseName := event.Data["courseName"]
+			fmt.Printf("[Admin Service] 📈 Updating dashboard with new course: %s\n", courseName)
+		}
 	}
-	fmt.Println("✅")
-	return nil
 }
 
-func restoreInventory(orderID string) error {
-	fmt.Printf("  [Inventory Service] Compensating: Restoring inventory for order %s... ⏪\n", orderID)
-	return nil
+func searchIndexerSubscriber(wg *sync.WaitGroup) {
+	defer wg.Done()
+	for event := range eventBus {
+		if event.Name == "CourseCreated" {
+			courseID := event.Data["courseID"]
+			fmt.Printf("[Search Service] 🔎 Indexing new course for search. ID: %v\n", courseID)
+		}
+	}
 }
 
-func processPayment(orderID string, fail bool) error {
-	fmt.Printf("  [Payment Service] Processing payment for order %s... ", orderID)
-	if fail {
-		fmt.Println("failed. ❌")
-		return errors.New("payment declined by gateway")
+func createCourse(courseID int, courseName string) {
+	fmt.Printf("\n--- Creating course '%s' ---\n", courseName)
+	fmt.Println("[Course Service] ✅ Course saved to the database.")
+	event := Event{
+		Name: "CourseCreated",
+		Data: map[string]interface{}{
+			"courseID":   courseID,
+			"courseName": courseName,
+		},
 	}
-	fmt.Println("✅")
-	return nil
-}
-
-func ExecuteOrderSaga(orderID string, failInventory bool, failPayment bool) error {
-	fmt.Printf("Starting Saga for Order ID: %s\n", orderID)
-
-	if err := createOrder(orderID); err != nil {
-		fmt.Println("Saga failed at Step 1: Create Order. No compensation needed.")
-		return err
-	}
-
-	if err := deductInventory(orderID, failInventory); err != nil {
-		fmt.Println("Saga failed at Step 2: Deduct Inventory. Starting compensation...")
-		cancelOrder(orderID)
-		return err
-	}
-
-	if err := processPayment(orderID, failPayment); err != nil {
-		fmt.Println("Saga failed at Step 3: Process Payment. Starting compensation...")
-		restoreInventory(orderID)
-		cancelOrder(orderID)
-		return err
-	}
-
-	fmt.Printf("Saga for Order ID: %s completed successfully! 🎉\n", orderID)
-	return nil
+	fmt.Println("[Course Service] 📢 Publishing 'CourseCreated' event...")
+	eventBus <- event
 }
 
 func main() {
-	fmt.Println("--- Scenario 1: Successful Saga ---")
-	ExecuteOrderSaga("ORDER-101", false, false)
+	var wg sync.WaitGroup
 
-	fmt.Println("\n--- Scenario 2: Inventory Deduction Fails ---")
-	ExecuteOrderSaga("ORDER-102", true, false)
+	wg.Add(3)
+	go emailServiceSubscriber(&wg)
+	go adminDashboardSubscriber(&wg)
+	go searchIndexerSubscriber(&wg)
 
-	fmt.Println("\n--- Scenario 3: Payment Processing Fails ---")
-	ExecuteOrderSaga("ORDER-103", false, true)
+	createCourse(101, "Advanced Go Programming")
+	createCourse(202, "Introduction to Docker and Kubernetes")
+
+	close(eventBus)
+
+	fmt.Println("\n--- All events published. Waiting for subscribers to finish. ---")
+	wg.Wait()
+	fmt.Println("--- Program finished. ---")
 }
