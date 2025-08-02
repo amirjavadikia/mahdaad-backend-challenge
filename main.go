@@ -3,127 +3,75 @@ package main
 import (
 	"errors"
 	"fmt"
-	"time"
 )
 
-type State int
-
-const (
-	StateClosed State = iota
-	StateOpen
-	StateHalfOpen
-)
-
-var requestCounter int
-
-func sendSMS(recipient, message string) error {
-	requestCounter++
-	fmt.Printf("Attempting to send SMS (request #%d)... ", requestCounter)
-
-	if requestCounter <= 5 || (requestCounter > 7 && requestCounter <= 10) {
-		fmt.Println("failed. ❌")
-		return errors.New("SMS service is unavailable")
-	}
-
-	fmt.Println("successful. ✅")
+func createOrder(orderID string) error {
+	fmt.Printf("  [Order Service] Creating order %s... ✅\n", orderID)
 	return nil
 }
 
-type CircuitBreaker struct {
-	state         State
-	failureCount  int
-	lastErrorTime time.Time
-	successCount  int
-
-	failureThreshold int
-	resetTimeout     time.Duration
-	successThreshold int
+func cancelOrder(orderID string) error {
+	fmt.Printf("  [Order Service] Compensating: Cancelling order %s... ⏪\n", orderID)
+	return nil
 }
 
-func NewCircuitBreaker() *CircuitBreaker {
-	return &CircuitBreaker{
-		state:            StateClosed,
-		failureThreshold: 3,
-		resetTimeout:     5 * time.Second,
-		successThreshold: 2,
+func deductInventory(orderID string, fail bool) error {
+	fmt.Printf("  [Inventory Service] Deducting inventory for order %s... ", orderID)
+	if fail {
+		fmt.Println("failed. ❌")
+		return errors.New("not enough inventory")
 	}
+	fmt.Println("✅")
+	return nil
 }
 
-func (cb *CircuitBreaker) Execute(operation func() error) error {
-	switch cb.state {
-	case StateOpen:
-		if time.Since(cb.lastErrorTime) > cb.resetTimeout {
-			cb.state = StateHalfOpen
-			fmt.Println("Circuit breaker is now HALF-OPEN. Permitting a test request.")
-		} else {
-			return errors.New("circuit breaker is open, refusing to send request")
-		}
-		fallthrough
+func restoreInventory(orderID string) error {
+	fmt.Printf("  [Inventory Service] Compensating: Restoring inventory for order %s... ⏪\n", orderID)
+	return nil
+}
 
-	case StateHalfOpen:
-		err := operation()
-		if err != nil {
-			fmt.Println("Test request failed. Re-opening circuit.")
-			cb.state = StateOpen
-			cb.lastErrorTime = time.Now()
-			return err
-		}
-		cb.successCount++
-		if cb.successCount >= cb.successThreshold {
-			cb.reset()
-			fmt.Println("Test requests successful. Circuit breaker is now CLOSED.")
-		}
-		return nil
-
-	case StateClosed:
-		err := operation()
-		if err != nil {
-			cb.failureCount++
-			if cb.failureCount >= cb.failureThreshold {
-				cb.state = StateOpen
-				cb.lastErrorTime = time.Now()
-				fmt.Printf("Failure threshold reached. Circuit breaker is now OPEN for %s.\n", cb.resetTimeout)
-			}
-			return err
-		}
-		cb.resetFailures()
-		return nil
+func processPayment(orderID string, fail bool) error {
+	fmt.Printf("  [Payment Service] Processing payment for order %s... ", orderID)
+	if fail {
+		fmt.Println("failed. ❌")
+		return errors.New("payment declined by gateway")
 	}
-	return errors.New("unhandled circuit breaker state")
+	fmt.Println("✅")
+	return nil
 }
 
-func (cb *CircuitBreaker) reset() {
-	cb.state = StateClosed
-	cb.failureCount = 0
-	cb.successCount = 0
-}
+func ExecuteOrderSaga(orderID string, failInventory bool, failPayment bool) error {
+	fmt.Printf("Starting Saga for Order ID: %s\n", orderID)
 
-func (cb *CircuitBreaker) resetFailures() {
-	cb.failureCount = 0
+	if err := createOrder(orderID); err != nil {
+		fmt.Println("Saga failed at Step 1: Create Order. No compensation needed.")
+		return err
+	}
+
+	if err := deductInventory(orderID, failInventory); err != nil {
+		fmt.Println("Saga failed at Step 2: Deduct Inventory. Starting compensation...")
+		cancelOrder(orderID)
+		return err
+	}
+
+	if err := processPayment(orderID, failPayment); err != nil {
+		fmt.Println("Saga failed at Step 3: Process Payment. Starting compensation...")
+		restoreInventory(orderID)
+		cancelOrder(orderID)
+		return err
+	}
+
+	fmt.Printf("Saga for Order ID: %s completed successfully! 🎉\n", orderID)
+	return nil
 }
 
 func main() {
-	cb := NewCircuitBreaker()
+	fmt.Println("--- Scenario 1: Successful Saga ---")
+	ExecuteOrderSaga("ORDER-101", false, false)
 
-	for i := 1; i <= 15; i++ {
-		fmt.Printf("\n--- Main Loop Iteration #%d ---\n", i)
+	fmt.Println("\n--- Scenario 2: Inventory Deduction Fails ---")
+	ExecuteOrderSaga("ORDER-102", true, false)
 
-		op := func() error {
-			return sendSMS("123456", "Hello World")
-		}
-
-		err := cb.Execute(op)
-		if err != nil {
-			fmt.Printf("  Error received: %v\n", err)
-		} else {
-			fmt.Println("  Operation successful.")
-		}
-
-		time.Sleep(1 * time.Second)
-
-		if i == 10 {
-			fmt.Println("\n--- Waiting for breaker timeout... ---")
-			time.Sleep(cb.resetTimeout)
-		}
-	}
+	fmt.Println("\n--- Scenario 3: Payment Processing Fails ---")
+	ExecuteOrderSaga("ORDER-103", false, true)
 }
